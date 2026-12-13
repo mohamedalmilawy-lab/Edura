@@ -419,24 +419,27 @@ exports.getCourseDetail = async (req, res) => {
     let inCart = false;
     let inWishlist = false;
     let hasAccess = false;
+    let isPurchased = false;
 
     if (req.user) {
       const cart = await Cart.findOne({ user: req.user.id });
       const wishlist = await Wishlist.findOne({ user: req.user.id });
-      if (cart) inCart = cart.courses.includes(course._id);
-      if (wishlist) inWishlist = wishlist.courses.includes(course._id);
+      if (cart) inCart = cart.courses.some(id => id.toString() === course._id.toString());
+      if (wishlist) inWishlist = wishlist.courses.some(id => id.toString() === course._id.toString());
 
-      // Check access (admin, teacher, or purchased)
+      const Order = require('../models/Order');
+      const purchaseOrder = await Order.findOne({
+        user: req.user.id,
+        status: 'confirmed',
+        courses: course._id
+      });
+      isPurchased = Boolean(purchaseOrder);
+
+      // Admins and course teachers have access even when they did not purchase.
       if (req.user.role === 'admin' || course.teacher._id.toString() === req.user.id.toString()) {
         hasAccess = true;
-      } else {
-        const Order = require('../models/Order');
-        const order = await Order.findOne({
-          user: req.user.id,
-          status: 'confirmed',
-          courses: course._id
-        });
-        if (order) hasAccess = true;
+      } else if (isPurchased) {
+        hasAccess = true;
       }
     }
 
@@ -448,7 +451,8 @@ exports.getCourseDetail = async (req, res) => {
       relatedCourses,
       inCart,
       inWishlist,
-      hasAccess
+      hasAccess,
+      isPurchased
     });
   } catch (error) {
     console.error('Get course detail error:', error);

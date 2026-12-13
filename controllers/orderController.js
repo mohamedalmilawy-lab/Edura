@@ -75,6 +75,119 @@ exports.getCourseById = async (req, res) => {
 };
 
 
+// POST /api/orders/buy/:courseId - Purchase one course directly
+exports.buyCourseDirectly = async (req, res) => {
+  try {
+    const userId = req.user.id;
+    const course = await Course.findById(req.params.courseId);
+
+    if (!course || course.status !== 'available') {
+      return ApiResponse.notFound(res, 'الكورس غير متاح');
+    }
+
+    const existingOrder = await Order.findOne({
+      user: userId,
+      status: 'confirmed',
+      courses: course._id
+    });
+    if (existingOrder) {
+      return ApiResponse.badRequest(res, 'لقد قمت بشراء هذا الكورس مسبقاً', {
+        purchased: true,
+        courseId: course._id
+      });
+    }
+
+    const subtotal = Number(course.effectivePrice || course.price || 0);
+    let discountAmount = 0;
+    let discountCodeName = null;
+    let discountCodeDocument = null;
+
+    const codeValue = (req.body.code || '').toString().trim().toUpperCase();
+    if (codeValue) {
+      const code = await DiscountCode.findOne({ code: codeValue });
+      if (!code || !isCodeUsable(code)) {
+        return ApiResponse.badRequest(res, 'كود الخصم غير صالح أو منتهي أو تم استنفاده');
+      }
+      const calculation = calculateDiscount(code, [course]);
+      if (calculation.eligibleCourses.length === 0 || calculation.discountAmount <= 0) {
+        return ApiResponse.badRequest(res, 'كود الخصم لا ينطبق على هذا الكورس');
+      }
+      discountCodeDocument = code;
+      discountAmount = calculation.discountAmount;
+      discountCodeName = code.code;
+    }
+
+    const totalPrice = Math.round((subtotal - discountAmount) * 100) / 100;
+    const user = await User.findById(userId);
+    if (user.walletBalance < totalPrice) {
+      return ApiResponse.badRequest(
+        res,
+        `رصيد المحفظة غير كافي. رصيدك: ${user.walletBalance} ل.س، المطلوب: ${totalPrice} ل.س`,
+        { walletBalance: user.walletBalance, totalPrice }
+      );
+    }
+
+    if (discountCodeDocument) {
+      const updatedCode = await DiscountCode.findOneAndUpdate(
+        {
+          _id: discountCodeDocument._id,
+          isActive: true,
+          $and: [
+            { $or: [{ expiresAt: null }, { expiresAt: { $gt: new Date() } }] },
+            { $or: [{ maxUses: null }, { $expr: { $lt: ['$usedCount', '$maxUses'] } }] }
+          ]
+        },
+        { $inc: { usedCount: 1 } },
+        { new: true }
+      );
+      if (!updatedCode) {
+        return ApiResponse.badRequest(res, 'تم استنفاد كود الخصم قبل إتمام الطلب');
+      }
+    }
+
+    user.walletBalance -= totalPrice;
+    await user.save();
+
+    const orderCount = await Order.countDocuments();
+    const order = new Order({
+      orderNumber: `ORD-${Date.now()}-${String(orderCount + 1).padStart(4, '0')}`,
+      user: userId,
+      courses: [course._id],
+      totalPrice,
+      discountCode: discountCodeName,
+      discountAmount,
+      status: 'confirmed'
+    });
+    await order.save();
+
+    await Transaction.create({
+      user: userId,
+      type: 'purchase',
+      amount: -totalPrice,
+      description: `شراء كورس مباشر - طلب #${order.orderNumber}`,
+      order: order._id
+    });
+
+    await Course.findByIdAndUpdate(course._id, { $inc: { enrolledCount: 1 } });
+
+    const cart = await Cart.findOne({ user: userId });
+    if (cart) {
+      cart.courses = cart.courses.filter(id => id.toString() !== course._id.toString());
+      if (cart.courses.length === 0) cart.discountCode = null;
+      await cart.save();
+    }
+
+    return ApiResponse.created(res, `تم شراء الكورس بنجاح! رقم الطلب: ${order.orderNumber}`, {
+      order,
+      walletBalance: user.walletBalance,
+      purchased: true
+    });
+  } catch (error) {
+    console.error('Direct purchase error:', error);
+    return ApiResponse.serverError(res, 'حدث خطأ أثناء شراء الكورس');
+  }
+};
+
 // POST /api/orders/confirm - Confirm order from cart
 exports.confirmOrder = async (req, res) => {
   try {
@@ -86,6 +199,29 @@ exports.confirmOrder = async (req, res) => {
       .populate('discountCode');
     if (!cart || cart.courses.length === 0) {
       return ApiResponse.badRequest(res, 'السلة فارغة');
+    }
+
+    const purchasedOrders = await Order.find({
+      user: userId,
+      status: 'confirmed',
+      courses: { $in: cart.courses.map(course => course._id) }
+    }).populate('courses', 'title');
+    if (purchasedOrders.length > 0) {
+      const purchasedIds = new Set(
+        purchasedOrders.flatMap(order =>
+          order.courses.map(course => course._id.toString())
+        )
+      );
+      const purchasedCourses = cart.courses.filter(course =>
+        purchasedIds.has(course._id.toString())
+      );
+      return ApiResponse.badRequest(res, 'يوجد كورس في السلة تم شراؤه مسبقاً', {
+        purchased: true,
+        courses: purchasedCourses.map(course => ({
+          _id: course._id,
+          title: course.title
+        }))
+      });
     }
 
     const subtotal = cart.courses.reduce((sum, course) => sum + Number(course.effectivePrice || course.price || 0), 0);
@@ -112,7 +248,7 @@ exports.confirmOrder = async (req, res) => {
     if (user.walletBalance < totalPrice) {
       return ApiResponse.badRequest(
         res,
-        `رصيد المحفظة غير كافي. رصيدك: ${user.walletBalance} د.م.، المطلوب: ${totalPrice} د.م.`,
+        `رصيد المحفظة غير كافي. رصيدك: ${user.walletBalance} ل.س، المطلوب: ${totalPrice} ل.س`,
         { walletBalance: user.walletBalance, totalPrice }
       );
     }

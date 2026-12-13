@@ -1,5 +1,6 @@
 const Cart = require('../models/Cart');
 const Course = require('../models/Course');
+const Order = require('../models/Order');
 const ApiResponse = require('../utils/ApiResponse');
 const DiscountCode = require('../models/DiscountCode');
 const { calculateDiscount, isCodeUsable } = require('./discountCodeController');
@@ -54,12 +55,24 @@ exports.addToCart = async (req, res) => {
       return ApiResponse.notFound(res, 'الكورس غير متاح');
     }
 
+    const purchasedOrder = await Order.findOne({
+      user: userId,
+      status: 'confirmed',
+      courses: course._id
+    });
+    if (purchasedOrder) {
+      return ApiResponse.badRequest(res, 'لقد قمت بشراء هذا الكورس مسبقاً', {
+        purchased: true,
+        courseId: course._id
+      });
+    }
+
     let cart = await Cart.findOne({ user: userId });
     if (!cart) {
       cart = new Cart({ user: userId, courses: [] });
     }
 
-    if (cart.courses.includes(courseId)) {
+    if (cart.courses.some(id => id.toString() === courseId)) {
       return ApiResponse.badRequest(res, 'الكورس موجود في السلة مسبقاً', {
         cartCount: cart.courses.length
       });
@@ -87,7 +100,7 @@ exports.removeFromCart = async (req, res) => {
     if (!cart) {
       return ApiResponse.notFound(res, 'السلة غير موجودة');
     }
-    if (cart.courses.includes(courseId)) {
+    if (cart.courses.some(id => id.toString() === courseId)) {
       cart.courses = cart.courses.filter(c => c.toString() !== courseId);
       await cart.save();
     }

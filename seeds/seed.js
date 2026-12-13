@@ -1,249 +1,192 @@
 require('dotenv').config();
 const mongoose = require('mongoose');
-const bcrypt = require('bcryptjs');
-const connectDB = require('../config/db');
-
-// Models
 const User = require('../models/User');
 const Category = require('../models/Category');
 const Course = require('../models/Course');
 
-// Connect to database
-connectDB();
+const accountPasswords = {
+  admin: 'Admin123',
+  teacher: 'Teacher123',
+  student1: 'Student123',
+  student2: 'Student223',
+  student3: 'Student323'
+};
 
-const seedData = async () => {
+const usersData = [
+  {
+    fullName: 'أحمد المحمدي',
+    email: 'teacher@edura.test',
+    role: 'teacher',
+    walletBalance: 500
+  },
+  {
+    fullName: 'محمد العلي',
+    email: 'student1@edura.test',
+    role: 'student',
+    walletBalance: 300
+  },
+  {
+    fullName: 'فاطمة الزهراء',
+    email: 'student2@edura.test',
+    role: 'student',
+    walletBalance: 200
+  },
+  {
+    fullName: 'خالد عبدالله',
+    email: 'student3@edura.test',
+    role: 'student',
+    walletBalance: 150
+  }
+];
+
+const categoriesData = [
+  {
+    name: 'برمجة وتطوير',
+    description: 'دورات في البرمجة وتطوير الويب والتطبيقات',
+    icon: 'fa-code'
+  },
+  {
+    name: 'تصميم',
+    description: 'دورات في التصميم الجرافيكي وتجربة المستخدم',
+    icon: 'fa-palette'
+  },
+  {
+    name: 'تسويق رقمي',
+    description: 'دورات في التسويق الإلكتروني ووسائل التواصل',
+    icon: 'fa-bullhorn'
+  },
+  {
+    name: 'ذكاء اصطناعي',
+    description: 'دورات في الذكاء الاصطناعي وتعلم الآلة',
+    icon: 'fa-robot'
+  }
+];
+
+async function upsertUser(userData, password) {
+  let user = await User.findOne({ email: userData.email });
+
+  if (!user) {
+    user = new User({ ...userData, password });
+  } else if (user.role !== userData.role) {
+    throw new Error(`البريد ${userData.email} مستخدم لحساب بدور مختلف`);
+  } else {
+    user.set({ ...userData, password });
+  }
+
+  await user.save();
+  return user;
+}
+
+async function seedData() {
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('لا يمكن تشغيل البيانات التجريبية في بيئة الإنتاج');
+  }
+  if (!process.env.MONGODB_URI) {
+    throw new Error('يرجى ضبط MONGODB_URI في ملف البيئة');
+  }
+
+  await mongoose.connect(process.env.MONGODB_URI);
+
   try {
-    console.log('Starting seed process...');
-
-    // Clear existing data
-    await User.deleteMany({});
-    await Category.deleteMany({});
-    await Course.deleteMany({});
-    console.log('Cleared existing data');
-
-    // Create users
-    const salt = await bcrypt.genSalt(12);
-
-    // Admin user
-    const admin = await User.create({
+    const admin = await upsertUser({
       fullName: 'مدير المنصة',
-      email: 'admin@edura.com',
-      password: await bcrypt.hash('admin123', salt),
+      email: 'admin@edura.test',
       role: 'admin',
       walletBalance: 1000
-    });
-    console.log('Created admin user');
+    }, accountPasswords.admin);
 
-    // Teacher user
-    const teacher = await User.create({
-      fullName: 'أحمد المحمدي',
-      email: 'teacher@edura.com',
-      password: await bcrypt.hash('teacher123', salt),
-      role: 'teacher',
-      walletBalance: 500
-    });
-    console.log('Created teacher user');
+    const teacher = await upsertUser(usersData[0], accountPasswords.teacher);
+    await Promise.all(usersData.slice(1).map((user, index) => (
+      upsertUser(user, accountPasswords[`student${index + 1}`])
+    )));
 
-    // Student users
-    const students = await User.create([
-      {
-        fullName: 'محمد العلي',
-        email: 'student1@edura.com',
-        password: await bcrypt.hash('student123', salt),
-        role: 'student',
-        walletBalance: 300
-      },
-      {
-        fullName: 'فاطمة الزهراء',
-        email: 'student2@edura.com',
-        password: await bcrypt.hash('student123', salt),
-        role: 'student',
-        walletBalance: 200
-      },
-      {
-        fullName: 'خالد عبدالله',
-        email: 'student3@edura.com',
-        password: await bcrypt.hash('student123', salt),
-        role: 'student',
-        walletBalance: 150
-      },
-      {
-        fullName: 'سارة أحمد',
-        email: 'student4@edura.com',
-        password: await bcrypt.hash('student123', salt),
-        role: 'student',
-        walletBalance: 400
-      },
-      {
-        fullName: 'عمر حسن',
-        email: 'student5@edura.com',
-        password: await bcrypt.hash('student123', salt),
-        role: 'student',
-        walletBalance: 250
-      }
-    ]);
-    console.log('Created 5 student users');
+    const categories = await Promise.all(
+      categoriesData.map(category => Category.findOneAndUpdate(
+        { name: category.name },
+        { $set: category },
+        { new: true, upsert: true, runValidators: true }
+      ))
+    );
 
-    // Create categories
-    const categories = await Category.create([
-      {
-        name: 'برمجة وتطوير',
-        description: 'كورسات في البرمجة وتطوير الويب والتطبيقات',
-        icon: 'fa-code'
-      },
-      {
-        name: 'تصميم',
-        description: 'كورسات في التصميم الجرافيكي وUI/UX',
-        icon: 'fa-palette'
-      },
-      {
-        name: 'تسويق رقمي',
-        description: 'كورسات في التسويق الإلكتروني ووسائل التواصل',
-        icon: 'fa-bullhorn'
-      },
-      {
-        name: 'ذكاء اصطناعي',
-        description: 'كورسات في الذكاء الاصطناعي وتعلم الآلة',
-        icon: 'fa-robot'
-      }
-    ]);
-    console.log('Created 4 categories');
-
-    // Create courses
-    const courses = await Course.create([
+    const coursesData = [
       {
         title: 'تطوير الويب باستخدام Node.js',
-        description: 'تعلم تطوير تطبيقات الويب باستخدام Node.js وExpress.js وMongoDB. هذا الكورس شامل ويغطي جميع الأساسيات والمفاهيم المتقدمة.',
+        description: 'تعلم بناء تطبيقات الويب باستخدام Node.js وExpress وMongoDB.',
+        level: 'مبتدئ',
         price: 199,
-        image: '/uploads/default-course.jpg',
         category: categories[0]._id,
         teacher: teacher._id,
-        status: 'available',
         enrolledCount: 45
       },
       {
+        title: 'React.js للمبتدئين',
+        description: 'ابدأ ببناء واجهات ويب تفاعلية باستخدام React.',
+        level: 'مبتدئ',
+        price: 179,
+        category: categories[0]._id,
+        teacher: teacher._id,
+        enrolledCount: 38
+      },
+      {
+        title: 'قواعد البيانات SQL وNoSQL',
+        description: 'تعلم تصميم قواعد البيانات وإدارتها واختيار النوع المناسب.',
+        level: 'متوسط',
+        price: 159,
+        category: categories[0]._id,
+        teacher: teacher._id,
+        enrolledCount: 33
+      },
+      {
         title: 'تصميم واجهات المستخدم UI/UX',
-        description: 'تعلم تصميم واجهات المستخدم وتجربة المستخدم باستخدام Figma وأدوات التصميم الحديثة.',
+        description: 'تعلم تصميم واجهات سهلة الاستخدام باستخدام مبادئ UI/UX.',
+        level: 'مبتدئ',
         price: 149,
-        image: '/uploads/default-course.jpg',
         category: categories[1]._id,
         teacher: teacher._id,
-        status: 'available',
         enrolledCount: 32
       },
       {
         title: 'التسويق عبر وسائل التواصل',
-        description: 'استراتيجيات فعالة للتسويق عبر فيسبوك، إنستغرام، تويتر ولينكدإن.',
+        description: 'خطط حملات تسويقية فعالة عبر منصات التواصل الاجتماعي.',
+        level: 'مبتدئ',
         price: 99,
-        image: '/uploads/default-course.jpg',
         category: categories[2]._id,
         teacher: teacher._id,
-        status: 'available',
         enrolledCount: 28
       },
       {
         title: 'أساسيات الذكاء الاصطناعي',
-        description: 'مقدمة شاملة في الذكاء الاصطناعي، تعلم الآلة، والشبكات العصبية.',
+        description: 'مقدمة عملية إلى الذكاء الاصطناعي وتعلم الآلة.',
+        level: 'مبتدئ',
         price: 249,
-        image: '/uploads/default-course.jpg',
         category: categories[3]._id,
-        teacher: admin._id,
-        status: 'available',
+        teacher: teacher._id,
         enrolledCount: 56
-      },
-      {
-        title: 'React.js للمبتدئين',
-        description: 'تعلم بناء تطبيقات الويب التفاعلية باستخدام مكتبة React.js الشهيرة.',
-        price: 179,
-        image: '/uploads/default-course.jpg',
-        category: categories[0]._id,
-        teacher: teacher._id,
-        status: 'available',
-        enrolledCount: 38
-      },
-      {
-        title: 'التصميم الجرافيكي الاحترافي',
-        description: 'تعلم التصميم الجرافيكي باستخدام Adobe Photoshop وIllustrator.',
-        price: 129,
-        image: '/uploads/default-course.jpg',
-        category: categories[1]._id,
-        teacher: admin._id,
-        status: 'available',
-        enrolledCount: 22
-      },
-      {
-        title: 'تحسين محركات البحث SEO',
-        description: 'تعلم استراتيجيات SEO لتحسين ظهور موقعك في نتائج البحث.',
-        price: 89,
-        image: '/uploads/default-course.jpg',
-        category: categories[2]._id,
-        teacher: teacher._id,
-        status: 'available',
-        enrolledCount: 19
-      },
-      {
-        title: 'تعلم الآلة المتقدم',
-        description: 'كورس متقدم في تعلم الآلة يشمل التطبيقات العملية والمشاريع.',
-        price: 299,
-        image: '/uploads/default-course.jpg',
-        category: categories[3]._id,
-        teacher: admin._id,
-        status: 'available',
-        enrolledCount: 41
-      },
-      {
-        title: 'قواعد البيانات SQL وNoSQL',
-        description: 'تعلم تصميم وإدارة قواعد البيانات العلائقية وغير العلائقية.',
-        price: 159,
-        image: '/uploads/default-course.jpg',
-        category: categories[0]._id,
-        teacher: teacher._id,
-        status: 'available',
-        enrolledCount: 33
-      },
-      {
-        title: 'التصوير الفوتوغرافي',
-        description: 'تعلم أساسيات التصوير الفوتوغرافي وتحرير الصور.',
-        price: 119,
-        image: '/uploads/default-course.jpg',
-        category: categories[1]._id,
-        teacher: teacher._id,
-        status: 'available',
-        enrolledCount: 27
-      },
-      {
-        title: 'إعلانات Google وFacebook',
-        description: 'تعلم إنشاء وإدارة حملات إعلانية فعالة على Google وFacebook.',
-        price: 139,
-        image: '/uploads/default-course.jpg',
-        category: categories[2]._id,
-        teacher: admin._id,
-        status: 'available',
-        enrolledCount: 24
-      },
-      {
-        title: 'معالجة اللغات الطبيعية NLP',
-        description: 'تعلم معالجة اللغات الطبيعية وتطبيقاتها في ChatGPT والمساعدين الذكيين.',
-        price: 269,
-        image: '/uploads/default-course.jpg',
-        category: categories[3]._id,
-        teacher: admin._id,
-        status: 'available',
-        enrolledCount: 48
       }
-    ]);
-    console.log('Created 12 courses');
+    ];
 
-    console.log('\n========================================');
-    console.log('Seed completed successfully!');
-    console.log('========================================');
-  
-    process.exit(0);
-  } catch (error) {
-    console.error('Seed error:', error);
-    process.exit(1);
+    await Promise.all(coursesData.map(course => Course.findOneAndUpdate(
+      { title: course.title, category: course.category },
+      {
+        $set: {
+          ...course,
+          image: '/uploads/default-course.jpg',
+          status: 'available'
+        }
+      },
+      { new: true, upsert: true, runValidators: true }
+    )));
+
+    console.log('تم تجهيز البيانات الوهمية بنجاح.');
+    console.log(`حساب المدير: ${admin.email}`);
+    console.log('حسابات التجربة: teacher@edura.test و student1@edura.test إلى student3@edura.test');
+    console.log('كلمات المرور التجريبية موضحة في accountPasswords داخل seeds/seed.js');
+  } finally {
+    await mongoose.disconnect();
   }
-};
+}
 
-// Run seed
-seedData();
+seedData().catch(error => {
+  console.error('تعذر تجهيز البيانات:', error.message);
+  process.exitCode = 1;
+});
